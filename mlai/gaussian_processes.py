@@ -317,6 +317,28 @@ class GP(ProbMapModel):
         c_f = k_starstar - (A*K_star).sum(0)[:, np.newaxis]
         return mu_f, c_f
 
+    def to_wire(self, *, Xnew=None, include_reference=False):
+        """Serialise this GP to a gp-scuderia 0.1 wire dictionary."""
+        from .gp_io import gp_to_wire
+        return gp_to_wire(self, Xnew=Xnew, include_reference=include_reference)
+
+    def save(self, path, *, Xnew=None, include_reference=False):
+        """Save this GP to a gp-scuderia YAML or JSON file."""
+        from .gp_io import save_gp
+        return save_gp(self, path, Xnew=Xnew, include_reference=include_reference)
+
+    @classmethod
+    def from_wire(cls, doc):
+        """Load a GP from a gp-scuderia 0.1 wire dictionary."""
+        from .gp_io import gp_from_wire
+        return gp_from_wire(doc)
+
+    @classmethod
+    def load(cls, path):
+        """Load a GP from a gp-scuderia YAML or JSON file."""
+        from .gp_io import load_gp
+        return load_gp(path)
+
 def posterior_f(self, X_test):
     """
     Compute the posterior distribution for f in the GP
@@ -426,13 +448,13 @@ def eq_cov(x, x_prime, variance=1., lengthscale=1.):
     :type x_prime: numpy.ndarray
     :param variance: Overall variance of the covariance
     :type variance: float, optional
-    :param lengthscale: Lengthscale parameter
-    :type lengthscale: float, optional
+    :param lengthscale: Lengthscale parameter (scalar or per-dimension array for ARD)
+    :type lengthscale: float or numpy.ndarray, optional
     :returns: Covariance value
     :rtype: float
     """
-    diffx = x - x_prime
-    return variance*np.exp(-0.5*np.dot(diffx, diffx)/lengthscale**2)
+    diffx = (x - x_prime) / np.asarray(lengthscale, dtype=float)
+    return variance*np.exp(-0.5*np.dot(diffx, diffx))
 
 # Historical alias used in older teaching material
 exponentiated_quadratic = eq_cov
@@ -447,15 +469,15 @@ def matern32_cov(x, x_prime, variance=1., lengthscale=1.):
     :type x_prime: numpy.ndarray
     :param variance: Overall variance of the covariance
     :type variance: float, optional
-    :param lengthscale: Lengthscale parameter
-    :type lengthscale: float, optional
+    :param lengthscale: Lengthscale parameter (scalar or per-dimension array for ARD)
+    :type lengthscale: float or numpy.ndarray, optional
     :returns: Covariance value
     :rtype: float
     """
-    diffx = x - x_prime
-    r_norm = np.sqrt(np.dot(diffx, diffx))/lengthscale
-    np.sqrt3r_norm = r_norm*np.sqrt(3)
-    return variance*(1+np.sqrt3r_norm)*np.exp(-np.sqrt3r_norm)
+    diffx = (x - x_prime) / np.asarray(lengthscale, dtype=float)
+    r_norm = np.sqrt(np.dot(diffx, diffx))
+    sqrt3r_norm = r_norm*np.sqrt(3)
+    return variance*(1+sqrt3r_norm)*np.exp(-sqrt3r_norm)
 
 def matern52_cov(x, x_prime, variance=1., lengthscale=1.):
     """
@@ -467,13 +489,13 @@ def matern52_cov(x, x_prime, variance=1., lengthscale=1.):
     :type x_prime: numpy.ndarray
     :param variance: Overall variance of the covariance
     :type variance: float, optional
-    :param lengthscale: Lengthscale parameter
-    :type lengthscale: float, optional
+    :param lengthscale: Lengthscale parameter (scalar or per-dimension array for ARD)
+    :type lengthscale: float or numpy.ndarray, optional
     :returns: Covariance value
     :rtype: float
     """
-    diffx = x - x_prime
-    r_norm = np.sqrt(np.dot(diffx, diffx))/lengthscale
+    diffx = (x - x_prime) / np.asarray(lengthscale, dtype=float)
+    r_norm = np.sqrt(np.dot(diffx, diffx))
     sqrt5r_norm = r_norm*np.sqrt(5)
     return variance*(1+sqrt5r_norm+sqrt5r_norm*sqrt5r_norm/3)*np.exp(-sqrt5r_norm)
 
