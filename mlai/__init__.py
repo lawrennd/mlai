@@ -6,6 +6,7 @@ from . import models
 from . import linear_models
 from . import gaussian_processes
 from . import sparse_gp
+from . import gp_io
 from . import neural_networks
 from . import utils
 from . import dimred
@@ -52,6 +53,7 @@ from .gaussian_processes import (
     posterior_f, update_inverse, contour_data,
 )
 from .sparse_gp import SparseGP, lq_factor, lq_adjoint
+from .gp_io import gp_to_wire, gp_from_wire, save_gp, load_gp, run_gp
 from .dimred import (
     ClusterModel, WardsMethod,
     kmeans_assignments, kmeans_update, kmeans_objective,
@@ -206,6 +208,12 @@ __all__ = [
     "kinetic_energy",
     "GPy",
     "GPY_AVAILABLE",
+    "gp_io",
+    "gp_to_wire",
+    "gp_from_wire",
+    "save_gp",
+    "load_gp",
+    "run_gp",
 ]
 
 # gp_tutorial is pure matplotlib/numpy — always export it.

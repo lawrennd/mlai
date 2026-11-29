@@ -469,6 +469,28 @@ class SparseGP(ProbMapModel):
         """No-op placeholder (use shared optimisers on ``parameters``)."""
         pass
 
+    def to_wire(self, *, Xnew=None, include_reference=False):
+        """Serialise this SparseGP to a gp-scuderia 0.1 wire dictionary."""
+        from .gp_io import gp_to_wire
+        return gp_to_wire(self, Xnew=Xnew, include_reference=include_reference)
+
+    def save(self, path, *, Xnew=None, include_reference=False):
+        """Save this SparseGP to a gp-scuderia YAML or JSON file."""
+        from .gp_io import save_gp
+        return save_gp(self, path, Xnew=Xnew, include_reference=include_reference)
+
+    @classmethod
+    def from_wire(cls, doc):
+        """Load a SparseGP from a gp-scuderia 0.1 wire dictionary."""
+        from .gp_io import gp_from_wire
+        return gp_from_wire(doc)
+
+    @classmethod
+    def load(cls, path):
+        """Load a SparseGP from a gp-scuderia YAML or JSON file."""
+        from .gp_io import load_gp
+        return load_gp(path)
+
     # ------------------------------------------------------------------
     # Gram+chol reference (tests only)
     # ------------------------------------------------------------------
