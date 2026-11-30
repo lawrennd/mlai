@@ -49,7 +49,7 @@ from .gaussian_processes import (
     eq_cov, exponentiated_quadratic, ou_cov, matern32_cov, matern52_cov, periodic_cov,
     linear_cov, polynomial_cov, relu_cov, bias_cov, add_cov, prod_cov,
     arccos_cov, mlp_cov, sinc_cov, brownian_cov, ratquad_cov, basis_cov,
-    icm_cov, lmc_cov, slfm_cov,
+    icm_cov, lmc_cov, slfm_cov, lfm_first_order_cov, lfm_second_order_cov,
     posterior_f, update_inverse, contour_data,
 )
 from .sparse_gp import SparseGP, lq_factor, lq_adjoint
@@ -178,6 +178,8 @@ __all__ = [
     "icm_cov",
     "lmc_cov",
     "slfm_cov",
+    "lfm_first_order_cov",
+    "lfm_second_order_cov",
     "posterior_f",
     "update_inverse",
     "contour_data",

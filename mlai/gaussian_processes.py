@@ -14,6 +14,7 @@ import inspect
 
 import numpy as np
 import scipy.linalg as la
+from scipy.special import wofz
 from .models import ProbMapModel
 from .parameters import POSITIVE, Param, ParamGroup
 
@@ -47,6 +48,8 @@ __all__ = [
     'icm_cov',
     'lmc_cov',
     'slfm_cov',
+    'lfm_first_order_cov',
+    'lfm_second_order_cov',
 
     # Utility functions
     'posterior_f',
@@ -591,6 +594,171 @@ def slfm_cov(x, x_prime, W, subkernel, **kwargs):
     W = np.asarray(W)
     B = W@W.T
     return icm_cov(x, x_prime, B, subkernel, **kwargs)
+
+
+def _lfm_parse_output_and_time(x, x_prime):
+    """Validate and extract integer output indices and scalar times for LFM kernels."""
+    i_float = x[0]
+    i_prime_float = x_prime[0]
+
+    if not (i_float == int(i_float) and i_prime_float == int(i_prime_float)):
+        raise ValueError(
+            f"First column of x must be integer-valued for indexing. "
+            f"Got x[0]={i_float}, x_prime[0]={i_prime_float}"
+        )
+
+    i = int(i_float)
+    i_prime = int(i_prime_float)
+    t = float(np.asarray(x[1:]).reshape(-1)[0])
+    t_prime = float(np.asarray(x_prime[1:]).reshape(-1)[0])
+    return i, i_prime, t, t_prime
+
+
+def _lfm_scaled_erfc(z, offset):
+    """Compute exp(offset) * exp(z^2) * erfc(z) stably for real or complex z."""
+    if np.real(z) >= 0.0:
+        return np.exp(offset) * wofz(1j * z)
+    return 2.0 * np.exp(offset + z * z) - np.exp(offset) * wofz(-1j * z)
+
+
+def _lfm_h(gamma_q, gamma_p, t, t_prime, l):
+    """Auxiliary function h(gamma_q, gamma_p, t, t', l) from Alvarez et al. (2009/2013)."""
+    nu_q = 0.5 * gamma_q * l
+    dt = t_prime - t
+    z1 = nu_q - dt / l
+    z2 = t / l + nu_q
+    z3 = nu_q - t_prime / l
+    z4 = nu_q
+
+    term1 = _lfm_scaled_erfc(z1, -(dt * dt) / (l * l))
+    term2 = _lfm_scaled_erfc(z2, -(t * t) / (l * l) - gamma_q * t_prime)
+    term3 = _lfm_scaled_erfc(z3, -(t_prime * t_prime) / (l * l) - gamma_p * t)
+    term4 = _lfm_scaled_erfc(z4, -gamma_q * t_prime - gamma_p * t)
+
+    return (term1 - term2 - term3 + term4) / (gamma_p + gamma_q)
+
+
+def _lfm_integral(gamma_p, gamma_q, t, t_prime, l):
+    """Compute int_0^t int_0^{t'} exp(-gamma_p(t-tau) - gamma_q(t'-tau') - (tau-tau')^2/l^2) dtau' dtau."""
+    return 0.5 * np.sqrt(np.pi) * l * (
+        _lfm_h(gamma_q, gamma_p, t, t_prime, l)
+        + _lfm_h(gamma_p, gamma_q, t_prime, t, l)
+    )
+
+
+def lfm_first_order_cov(x, x_prime, D, S, lengthscale=1., variance=1.):
+    """
+    First-order Latent Force Model (LFM) covariance function.
+
+    Computes the cross-covariance between outputs of the first-order linear ODEs:
+        df_i(t)/dt + D_i f_i(t) = S_i u(t),   f_i(0) = 0,   t >= 0
+    driven by a shared Gaussian process latent force u(t) with exponentiated
+    quadratic covariance k_u(t, t') = variance * exp(-(t - t')^2 / (2 * lengthscale^2)).
+
+    First index of x and x_prime is the integer output index, and the second
+    entry is the scalar time input t >= 0.
+
+    :param x: First augmented data point [output_index, t]
+    :type x: numpy.ndarray
+    :param x_prime: Second augmented data point [output_index, t']
+    :type x_prime: numpy.ndarray
+    :param D: Decay rate parameters for each output (positive)
+    :type D: array-like
+    :param S: Sensitivity parameters for each output
+    :type S: array-like
+    :param lengthscale: Lengthscale of the latent force exponentiated quadratic kernel
+    :type lengthscale: float, optional
+    :param variance: Variance of the latent force kernel
+    :type variance: float, optional
+    :returns: Covariance value
+    :rtype: float
+    """
+    i, i_prime, t, t_prime = _lfm_parse_output_and_time(x, x_prime)
+    if t <= 0.0 or t_prime <= 0.0:
+        return 0.0
+
+    D_arr = np.asarray(D, dtype=float)
+    S_arr = np.asarray(S, dtype=float)
+    l = np.sqrt(2.0) * float(lengthscale)
+
+    val = variance * S_arr[i] * S_arr[i_prime] * _lfm_integral(
+        D_arr[i], D_arr[i_prime], t, t_prime, l
+    )
+    return float(np.real(val))
+
+
+def _lfm_second_order_roots(m, c, k):
+    """Return characteristic roots (gamma_minus, gamma_plus) for m*f'' + c*f' + k*f = S*u."""
+    alpha = c / (2.0 * m)
+    disc = k / m - alpha * alpha
+    if abs(disc) < 1e-12 * max(1.0, alpha * alpha):
+        # Critically damped: regularise at O(eps^(1/4)) for balanced truncation/cancellation error
+        omega = 1e-4 * max(1.0, abs(alpha))
+    elif disc > 0.0:
+        omega = np.sqrt(disc)
+    else:
+        omega = 1j * np.sqrt(-disc)
+    return alpha - 1j * omega, alpha + 1j * omega
+
+
+def lfm_second_order_cov(x, x_prime, mass, damper, spring, S, lengthscale=1., variance=1.):
+    """
+    Second-order Latent Force Model (LFM) covariance function.
+
+    Computes the cross-covariance between outputs of the second-order linear ODEs:
+        m_i d^2f_i(t)/dt^2 + c_i df_i(t)/dt + k_i f_i(t) = S_i u(t),
+        f_i(0) = 0, df_i(0)/dt = 0, t >= 0
+    driven by a shared Gaussian process latent force u(t) with exponentiated
+    quadratic covariance k_u(t, t') = variance * exp(-(t - t')^2 / (2 * lengthscale^2)).
+
+    Supports underdamped, critically damped, and overdamped regimes (including
+    mixed regimes across different outputs).
+
+    First index of x and x_prime is the integer output index, and the second
+    entry is the scalar time input t >= 0.
+
+    :param x: First augmented data point [output_index, t]
+    :type x: numpy.ndarray
+    :param x_prime: Second augmented data point [output_index, t']
+    :type x_prime: numpy.ndarray
+    :param mass: Mass parameters m_i for each output
+    :type mass: array-like
+    :param damper: Damping parameters c_i for each output
+    :type damper: array-like
+    :param spring: Spring constant parameters k_i for each output
+    :type spring: array-like
+    :param S: Sensitivity parameters for each output
+    :type S: array-like
+    :param lengthscale: Lengthscale of the latent force exponentiated quadratic kernel
+    :type lengthscale: float, optional
+    :param variance: Variance of the latent force kernel
+    :type variance: float, optional
+    :returns: Covariance value
+    :rtype: float
+    """
+    i, i_prime, t, t_prime = _lfm_parse_output_and_time(x, x_prime)
+    if t <= 0.0 or t_prime <= 0.0:
+        return 0.0
+
+    m_arr = np.asarray(mass, dtype=float)
+    c_arr = np.asarray(damper, dtype=float)
+    k_arr = np.asarray(spring, dtype=float)
+    S_arr = np.asarray(S, dtype=float)
+    l = np.sqrt(2.0) * float(lengthscale)
+
+    gp_minus, gp_plus = _lfm_second_order_roots(m_arr[i], c_arr[i], k_arr[i])
+    gq_minus, gq_plus = _lfm_second_order_roots(m_arr[i_prime], c_arr[i_prime], k_arr[i_prime])
+
+    integral_combo = (
+        _lfm_integral(gp_minus, gq_minus, t, t_prime, l)
+        - _lfm_integral(gp_minus, gq_plus, t, t_prime, l)
+        - _lfm_integral(gp_plus, gq_minus, t, t_prime, l)
+        + _lfm_integral(gp_plus, gq_plus, t, t_prime, l)
+    )
+
+    denom = m_arr[i] * m_arr[i_prime] * (gp_plus - gp_minus) * (gq_plus - gq_minus)
+    val = variance * S_arr[i] * S_arr[i_prime] * integral_combo / denom
+    return float(np.real(val))
 
 
 

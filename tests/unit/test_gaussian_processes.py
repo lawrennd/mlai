@@ -327,6 +327,122 @@ class TestKernelFunctions:
         
         result = mlai.slfm_cov(x, x_prime, W, subkernel)
         assert isinstance(result, (int, float))
+
+    def test_lfm_first_order_cov_quadrature(self):
+        """Test lfm_first_order_cov against direct double numerical quadrature."""
+        from scipy.integrate import dblquad
+
+        D = [0.5, 1.2]
+        S = [1.0, 0.8]
+        lengthscale = 0.7
+        variance = 1.5
+
+        for i in range(2):
+            for j in range(2):
+                t, t_prime = 1.3, 2.1
+                val = mlai.lfm_first_order_cov(
+                    np.array([i, t]), np.array([j, t_prime]),
+                    D=D, S=S, lengthscale=lengthscale, variance=variance
+                )
+
+                def integrand(tau_p, tau):
+                    ku = variance * np.exp(-0.5 * ((tau - tau_p) / lengthscale) ** 2)
+                    return S[i] * S[j] * np.exp(-D[i] * (t - tau) - D[j] * (t_prime - tau_p)) * ku
+
+                expected, _ = dblquad(integrand, 0.0, t, 0.0, t_prime, epsabs=1e-10, epsrel=1e-10)
+                assert np.isclose(val, expected, rtol=1e-7, atol=1e-9)
+
+    def test_lfm_first_order_cov_psd_and_symmetry(self):
+        """Test lfm_first_order_cov produces symmetric PSD covariance matrices via Kernel."""
+        kernel = mlai.Kernel(
+            function=mlai.lfm_first_order_cov,
+            D=[0.4, 1.5],
+            S=[1.0, 0.7],
+            lengthscale=0.8,
+            variance=1.2,
+        )
+        t_grid = np.linspace(0.0, 4.0, 12)
+        X = np.vstack([
+            np.column_stack([np.zeros_like(t_grid), t_grid]),
+            np.column_stack([np.ones_like(t_grid), t_grid]),
+        ])
+        K = kernel.K(X, X)
+        assert np.allclose(K, K.T, atol=1e-12)
+        eigvals = np.linalg.eigvalsh(K)
+        assert np.min(eigvals) >= -1e-10
+        # At t=0, f(0)=0 so variance is 0
+        assert K[0, 0] == 0.0
+
+    def test_lfm_second_order_cov_quadrature(self):
+        """Test lfm_second_order_cov across underdamped, critically damped, and overdamped regimes."""
+        from scipy.integrate import dblquad
+
+        # Output 0: underdamped (c^2 < 4mk)
+        # Output 1: critically damped (c^2 == 4mk)
+        # Output 2: overdamped (c^2 > 4mk)
+        mass = [1.0, 1.0, 1.0]
+        damper = [0.6, 2.0, 3.0]
+        spring = [2.0, 1.0, 1.0]
+        S = [1.0, 0.9, 1.2]
+        lengthscale = 0.6
+        variance = 1.3
+
+        def green(idx, dt):
+            m, c, k, s = mass[idx], damper[idx], spring[idx], S[idx]
+            alpha = c / (2.0 * m)
+            disc = k / m - alpha * alpha
+            if abs(disc) < 1e-12:
+                return (s / m) * dt * np.exp(-alpha * dt)
+            elif disc > 0:
+                w = np.sqrt(disc)
+                return (s / (m * w)) * np.exp(-alpha * dt) * np.sin(w * dt)
+            else:
+                w = np.sqrt(-disc)
+                return (s / (m * w)) * np.exp(-alpha * dt) * np.sinh(w * dt)
+
+        for i in range(3):
+            for j in range(3):
+                t, t_prime = 1.4, 2.2
+                val = mlai.lfm_second_order_cov(
+                    np.array([i, t]), np.array([j, t_prime]),
+                    mass=mass, damper=damper, spring=spring, S=S,
+                    lengthscale=lengthscale, variance=variance,
+                )
+
+                def integrand(tau_p, tau):
+                    ku = variance * np.exp(-0.5 * ((tau - tau_p) / lengthscale) ** 2)
+                    return green(i, t - tau) * green(j, t_prime - tau_p) * ku
+
+                expected, _ = dblquad(integrand, 0.0, t, 0.0, t_prime, epsabs=1e-9, epsrel=1e-9)
+                assert np.isclose(val, expected, rtol=1e-5, atol=1e-7)
+
+    def test_lfm_second_order_cov_psd_and_validation(self):
+        """Test lfm_second_order_cov PSD property, symmetry, and integer index validation."""
+        kernel = mlai.Kernel(
+            function=mlai.lfm_second_order_cov,
+            mass=[1.0, 1.0],
+            damper=[0.5, 2.5],
+            spring=[2.0, 1.0],
+            S=[1.0, 1.0],
+            lengthscale=0.8,
+        )
+        t_grid = np.linspace(0.0, 5.0, 12)
+        X = np.vstack([
+            np.column_stack([np.zeros_like(t_grid), t_grid]),
+            np.column_stack([np.ones_like(t_grid), t_grid]),
+        ])
+        K = kernel.K(X, X)
+        assert np.allclose(K, K.T, atol=1e-12)
+        eigvals = np.linalg.eigvalsh(K)
+        assert np.min(eigvals) >= -1e-10
+
+        with pytest.raises(ValueError, match="First column of x must be integer-valued for indexing"):
+            mlai.lfm_first_order_cov(np.array([0.5, 1.0]), np.array([0.0, 1.0]), D=[1.0], S=[1.0])
+        with pytest.raises(ValueError, match="First column of x must be integer-valued for indexing"):
+            mlai.lfm_second_order_cov(
+                np.array([0.5, 1.0]), np.array([0.0, 1.0]),
+                mass=[1.0], damper=[1.0], spring=[1.0], S=[1.0],
+            )
     
     def test_add_cov_kernel(self):
         """Test add_cov kernel function."""
